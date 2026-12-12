@@ -1,0 +1,7 @@
+/target
+/dist
+*.log
+state/*
+!state/.gitkeep
+config/settings.json
+config/instances.json

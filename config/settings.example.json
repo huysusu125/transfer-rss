@@ -1,0 +1,9 @@
+{
+  "mumu_path": "C:\\Program Files\\Netease\\MuMuPlayer",
+  "adb_path": "C:\\Program Files\\Netease\\MuMuPlayer\\nx_main\\adb.exe",
+  "resolution": { "width": 1280, "height": 720 },
+  "game_package": "com.lilithgame.roc.gp",
+  "log_level": "info",
+  "target_coords": { "x": 0, "y": 0 },
+  "transfer_resources": ["food", "wood", "stone", "gold"]
+}

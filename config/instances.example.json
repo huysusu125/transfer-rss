@@ -1,0 +1,9 @@
+{
+  "example_instance": {
+    "selected": true,
+    "character_switch_enabled": true,
+    "transfer_resources": ["food", "wood", "stone", "gold"],
+    "target_x": 0,
+    "target_y": 0
+  }
+}
