@@ -5,7 +5,9 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::core::types::ResourceType;
-use crate::utils::constants::{DEFAULT_HEIGHT, DEFAULT_WIDTH, ROK_PACKAGE};
+use crate::utils::constants::{
+    DEFAULT_HEIGHT, DEFAULT_MIN_TRANSFER_BATCH, DEFAULT_WIDTH, ROK_PACKAGE,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Resolution {
@@ -65,7 +67,7 @@ impl Default for SavedTransferOptions {
             shutdown_after: false,
             dry_run: false,
             max_trips_per_char: 0,
-            min_batch: 0,
+            min_batch: DEFAULT_MIN_TRANSFER_BATCH,
             max_parallel: 1,
         }
     }

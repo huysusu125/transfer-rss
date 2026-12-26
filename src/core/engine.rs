@@ -27,8 +27,9 @@ use crate::tasks::transfer_rss::{
 use crate::tasks::{Task, TaskContext};
 use crate::utils::constants::{
     DEFAULT_EMULATOR_AD_CLEANUP_WAIT_SECS, DEFAULT_EMULATOR_BOOT_TIMEOUT_SECS,
-    DEFAULT_GAME_LOAD_WAIT_SECS, MUMU_AD_CLOSE_OFFSET_X, MUMU_AD_CLOSE_OFFSET_Y,
-    MUMU_AD_CLOSE_TEMPLATE, ROK_PACKAGES, STATE_DIR, TEMPLATES_DIR, resolve_app_path,
+    DEFAULT_GAME_LOAD_WAIT_SECS, DEFAULT_MIN_TRANSFER_BATCH, MUMU_AD_CLOSE_OFFSET_X,
+    MUMU_AD_CLOSE_OFFSET_Y, MUMU_AD_CLOSE_TEMPLATE, ROK_PACKAGES, STATE_DIR, TEMPLATES_DIR,
+    resolve_app_path,
 };
 
 #[derive(Debug, Clone)]
@@ -417,7 +418,11 @@ impl TransferEngine {
             fast_mode: req.options.fast_mode,
             dry_run: req.options.dry_run,
             max_trips: req.options.max_trips_per_char,
-            min_batch: req.options.min_batch,
+            min_batch: if req.options.min_batch > 0 {
+                req.options.min_batch
+            } else {
+                DEFAULT_MIN_TRANSFER_BATCH
+            },
             recall_wait_timeout_secs: 180,
         };
 

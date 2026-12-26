@@ -6,6 +6,7 @@ use crate::config::{
     AppSettings, InstanceConfigMap, SavedResourceRow, SavedTransferOptions,
 };
 use crate::core::types::{InstanceInfo, ResourceType};
+use crate::utils::constants::DEFAULT_MIN_TRANSFER_BATCH;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogLevel {
@@ -120,7 +121,7 @@ impl Default for TransferOptions {
             shutdown_after: false,
             dry_run: false,
             max_trips_per_char: 0,
-            min_batch: 0,
+            min_batch: DEFAULT_MIN_TRANSFER_BATCH,
             max_parallel: 1,
         }
     }

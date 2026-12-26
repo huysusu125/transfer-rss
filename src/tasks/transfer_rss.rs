@@ -1,6 +1,6 @@
 //! Tác vụ chuyển tài nguyên từ acc farm sang acc chính.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -17,11 +17,11 @@ use crate::utils::constants::{
     ARMIES_DIALOG_CLOSE, ARMIES_EXPAND_ROI, ARMIES_SCROLL_FROM, ARMIES_SCROLL_TO,
     ASSIST_BTN_ROI, ASSIST_TITLE_ROI, COORD_BAR_BOX, COORD_BAR_TAP, COORD_INPUT_BOX,
     COORD_INPUT_OK, COORD_INPUT_OK_BOX, COORD_INPUT_X, COORD_INPUT_Y, COORD_SEARCH_GO,
-    SAFE_DISMISS_POPUP_REGION, SAFE_DISMISS_RIGHT_REGION, TRANSFER_BTN_CYAN_RATIO_MIN,
-    TRANSFER_CAPACITY_ROI, TRANSFER_DIALOG_CLOSE, TRANSFER_POPUP_COORD_REL,
-    TRANSFER_SLIDER_END_X, TRANSFER_SLIDER_START_X, TRANSFER_TRANSPORT_BTN,
-    TRANSFER_TRANSPORT_BTN_BOX, TRANSFER_TRANSPORT_BTN_ROI, TRANSFER_TRAVEL_TIME_ROI,
-    WORLD_MAP_CENTER, WORLD_MAP_TOP_COORD_ROI, transfer_slider_y,
+    DEFAULT_MIN_TRANSFER_BATCH, SAFE_DISMISS_POPUP_REGION, SAFE_DISMISS_RIGHT_REGION,
+    TRANSFER_BTN_CYAN_RATIO_MIN, TRANSFER_CAPACITY_ROI, TRANSFER_DIALOG_CLOSE,
+    TRANSFER_POPUP_COORD_REL, TRANSFER_SLIDER_END_X, TRANSFER_SLIDER_START_X,
+    TRANSFER_TRANSPORT_BTN, TRANSFER_TRANSPORT_BTN_BOX, TRANSFER_TRANSPORT_BTN_ROI,
+    TRANSFER_TRAVEL_TIME_ROI, WORLD_MAP_CENTER, WORLD_MAP_TOP_COORD_ROI, transfer_slider_y,
 };
 
 use super::{Task, TaskContext, TaskOutcome};
@@ -57,7 +57,7 @@ impl Default for TransferConfig {
             fast_mode: false,
             dry_run: false,
             max_trips: 0,
-            min_batch: 0,
+            min_batch: DEFAULT_MIN_TRANSFER_BATCH,
             recall_wait_timeout_secs: 180,
         }
     }
@@ -1129,6 +1129,7 @@ impl TransferRssTask {
         initial_shot: FrameBuffer,
         start_idx: usize,
         mut rechecked_all: bool,
+        exhausted_resources: &HashSet<ResourceType>,
     ) -> Result<(
         bool,
         usize,
@@ -1149,7 +1150,7 @@ impl TransferRssTask {
             for idx in from_idx..len {
                 ctx.check_cancelled()?;
                 let res = task.config.resources[idx];
-                if task.is_resource_limit_reached(res) {
+                if task.is_resource_limit_reached(res) || exhausted_resources.contains(&res) {
                     next_idx = (idx + 1).min(len);
                     continue;
                 }
@@ -1183,8 +1184,10 @@ impl TransferRssTask {
         let (mut enabled, mut next_idx, mut cap_info, mut selected_res) =
             sweep(self, active_idx, &mut latest_shot)?;
 
-        let has_unchecked_earlier = (0..active_idx.min(len))
-            .any(|i| !self.is_resource_limit_reached(self.config.resources[i]));
+        let has_unchecked_earlier = (0..active_idx.min(len)).any(|i| {
+            let r = self.config.resources[i];
+            !self.is_resource_limit_reached(r) && !exhausted_resources.contains(&r)
+        });
 
         if !enabled && has_unchecked_earlier && !rechecked_all {
             ctx.check_cancelled()?;
@@ -1244,6 +1247,7 @@ impl TransferRssTask {
 
         let mut active_res_idx = 0usize;
         let mut rechecked_all = false;
+        let mut exhausted_resources: HashSet<ResourceType> = HashSet::new();
         let mut needs_goto = true;
         let mut consecutive_blocked = 0u32;
         let mut open_recoveries = 0u32;
@@ -1354,7 +1358,13 @@ impl TransferRssTask {
             }
 
             let (enabled, next_res_idx, new_rechecked, mut cap_info, latest_shot, selected_res) =
-                self.fill_sliders_and_check(ctx, dialog_shot, active_res_idx, rechecked_all)?;
+                self.fill_sliders_and_check(
+                    ctx,
+                    dialog_shot,
+                    active_res_idx,
+                    rechecked_all,
+                    &exhausted_resources,
+                )?;
             rechecked_all = new_rechecked;
 
             if !enabled {
@@ -1376,13 +1386,51 @@ impl TransferRssTask {
 
             if self.config.min_batch > 0 && cap_info.is_some() && batch_amount < self.config.min_batch
             {
-                self.log(&format!(
-                    "Lượng còn lại ({batch_amount}) nhỏ hơn ngưỡng tối thiểu ({}) → dừng",
-                    self.config.min_batch
-                ));
                 self.close_assist_dialog()?;
-                self.result.stop_reason = "below_min_batch".into();
-                break;
+                if let Some(res) = selected_res {
+                    exhausted_resources.insert(res);
+                    active_res_idx = self
+                        .config
+                        .resources
+                        .iter()
+                        .position(|&r| r == res)
+                        .map(|pos| (pos + 1).min(self.config.resources.len()))
+                        .unwrap_or(next_res_idx);
+                } else {
+                    active_res_idx = next_res_idx;
+                }
+
+                let all_done = selected_res.is_none()
+                    || self.config.resources.iter().all(|r| {
+                        self.is_resource_limit_reached(*r) || exhausted_resources.contains(r)
+                    });
+
+                if all_done {
+                    self.log(&format!(
+                        "Lượng {} OCR được ({}) nhỏ hơn {} → thoát màn hỗ trợ, nhân vật hết RSS",
+                        selected_res.map(|r| r.label_vi()).unwrap_or("RSS"),
+                        format_thousands(batch_amount),
+                        format_thousands(self.config.min_batch)
+                    ));
+                    self.result.stop_reason = if self.all_resource_limits_reached() {
+                        "resource_limits_reached".into()
+                    } else {
+                        "out_of_rss".into()
+                    };
+                    break;
+                }
+
+                self.log(&format!(
+                    "Lượng {} OCR được ({}) nhỏ hơn {} → thoát màn hỗ trợ để reset và chuyển sang loại tài nguyên tiếp theo",
+                    selected_res.map(|r| r.label_vi()).unwrap_or("RSS"),
+                    format_thousands(batch_amount),
+                    format_thousands(self.config.min_batch)
+                ));
+                needs_goto = false;
+                open_recoveries = 0;
+                consecutive_blocked = 0;
+                last_shot = None;
+                continue;
             }
 
             if self.config.dry_run {
@@ -1805,6 +1853,259 @@ mod tests {
         assert_eq!(outcome, TaskOutcome::Completed);
         assert_eq!(task.result.stop_reason, "dry_run_ok");
         assert!(!adb.swipes.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn stops_as_out_of_rss_when_batch_below_min_threshold() {
+        use crate::core::vision::OcrResult;
+
+        struct StubOcr {
+            capacity_text: &'static str,
+        }
+        impl OcrEngine for StubOcr {
+            fn read_text(&self, _frame: &FrameBuffer, roi: Option<Region>) -> Result<OcrResult> {
+                let text = if roi == Some(TRANSFER_CAPACITY_ROI) {
+                    self.capacity_text
+                } else {
+                    "X:696 Y:1021"
+                };
+                Ok(OcrResult {
+                    text: text.to_string(),
+                    confidence: 1.0,
+                })
+            }
+        }
+
+        let vision = Arc::new(ImageProcVisionEngine::new("assets/templates").unwrap());
+        let ocr = Arc::new(StubOcr {
+            capacity_text: "147.200/10.000.000",
+        });
+        let worldmap =
+            FrameBuffer::from_png_file("tests/fixtures/transfer_rss/worldmap.png").unwrap();
+        let coord_popup =
+            FrameBuffer::from_png_file("tests/fixtures/transfer_rss/coord_popup.png").unwrap();
+        let city_popup =
+            FrameBuffer::from_png_file("tests/fixtures/transfer_rss/city_popup.png").unwrap();
+        let assist_disabled =
+            FrameBuffer::from_png_file("tests/fixtures/transfer_rss/assist_disabled.png").unwrap();
+        let assist_enabled =
+            FrameBuffer::from_png_file("tests/fixtures/transfer_rss/assist_enabled.png").unwrap();
+        let home_tmpl =
+            FrameBuffer::from_png_file("assets/templates/states/home_screen.png").unwrap();
+        let mut home_frame = worldmap.clone();
+        let hr = home_tmpl.to_rgb_bytes();
+        for y in 0..home_tmpl.height as usize {
+            for x in 0..home_tmpl.width as usize {
+                let s = (y * home_tmpl.width as usize + x) * 3;
+                let d = (y * home_frame.width as usize + x) * 3;
+                home_frame.data[d..d + 3].copy_from_slice(&hr[s..s + 3]);
+            }
+        }
+
+        let frames = vec![
+            worldmap.clone(),    // ensure_world_map
+            worldmap.clone(),    // initial check_and_handle_captcha
+            coord_popup.clone(), // wait_for_template(coord_search_btn)
+            coord_popup,         // goto search go check
+            worldmap,            // after search go -> closed
+            city_popup,          // tap world center -> assist_btn
+            assist_disabled,     // tap assist_btn -> assist_title
+            assist_enabled,      // drag_slider -> cyan enabled, OCR reads 147.200/10.000.000
+            home_frame,          // ensure_home_screen
+        ];
+        let adb = Arc::new(MockAdb::new(frames));
+        let stop = Arc::new(AtomicBool::new(false));
+        let backend = Arc::new(AdbInputBackend::new(adb.clone(), "mock:1"));
+        let input = InputSimulator::new(backend, stop.clone(), true);
+        let sm = Arc::new(GameStateMachine::new(
+            adb.clone(),
+            "mock:1",
+            vision.clone(),
+            ocr.clone(),
+            input.clone(),
+            stop.clone(),
+        ));
+
+        let mut task = TransferRssTask::new(
+            TransferConfig {
+                target: TargetCoords { x: 696, y: 1021 },
+                resources: vec![ResourceType::Wood],
+                recall_armies: false,
+                fast_mode: true,
+                dry_run: false,
+                ..Default::default()
+            },
+            adb.clone(),
+            "mock:1",
+            vision,
+            ocr,
+            input,
+            sm,
+        );
+        assert_eq!(task.config.min_batch, 1_000_000);
+
+        let ctx = TaskContext::with_stop(stop);
+        let outcome = task.run(&ctx).unwrap();
+        assert_eq!(outcome, TaskOutcome::Completed);
+        assert_eq!(task.result.stop_reason, "out_of_rss");
+        assert_eq!(task.result.trips_sent, 0);
+        assert_eq!(task.result.total_transferred, 0);
+
+        let taps = adb.taps.lock().unwrap();
+        let tapped_transport = taps.iter().any(|&(x, y)| {
+            (x - TRANSFER_TRANSPORT_BTN.x).abs() <= TRANSFER_TRANSPORT_BTN_BOX.0 / 2 + 2
+                && (y - TRANSFER_TRANSPORT_BTN.y).abs() <= TRANSFER_TRANSPORT_BTN_BOX.1 / 2 + 2
+        });
+        assert!(!tapped_transport, "should not tap Transport button when < 1M: {taps:?}");
+
+        let tapped_close = taps.iter().any(|&(x, y)| {
+            (x - TRANSFER_DIALOG_CLOSE.x).abs() <= 20 && (y - TRANSFER_DIALOG_CLOSE.y).abs() <= 20
+        });
+        assert!(tapped_close, "should tap dialog close button when < 1M: {taps:?}");
+    }
+
+    #[test]
+    fn skips_below_min_batch_resource_resets_dialog_and_transfers_next_resource() {
+        use crate::core::vision::OcrResult;
+
+        struct SeqOcr {
+            capacities: Mutex<Vec<&'static str>>,
+        }
+        impl OcrEngine for SeqOcr {
+            fn read_text(&self, _frame: &FrameBuffer, roi: Option<Region>) -> Result<OcrResult> {
+                let text = if roi == Some(TRANSFER_CAPACITY_ROI) {
+                    let mut g = self.capacities.lock().unwrap();
+                    if g.len() > 1 {
+                        g.remove(0)
+                    } else {
+                        g.first().copied().unwrap_or("0/10.000.000")
+                    }
+                } else {
+                    "X:696 Y:1021"
+                };
+                Ok(OcrResult {
+                    text: text.to_string(),
+                    confidence: 1.0,
+                })
+            }
+        }
+
+        let vision = Arc::new(ImageProcVisionEngine::new("assets/templates").unwrap());
+        let ocr = Arc::new(SeqOcr {
+            capacities: Mutex::new(vec![
+                "147.200/10.000.000",   // Food -> < 1M, skip & close dialog
+                "5.000.000/10.000.000", // Wood -> >= 1M, transfer
+                "0/10.000.000",         // Final check on Wood -> disabled
+            ]),
+        });
+        let worldmap =
+            FrameBuffer::from_png_file("tests/fixtures/transfer_rss/worldmap.png").unwrap();
+        let coord_popup =
+            FrameBuffer::from_png_file("tests/fixtures/transfer_rss/coord_popup.png").unwrap();
+        let city_popup =
+            FrameBuffer::from_png_file("tests/fixtures/transfer_rss/city_popup.png").unwrap();
+        let assist_disabled =
+            FrameBuffer::from_png_file("tests/fixtures/transfer_rss/assist_disabled.png").unwrap();
+        let assist_enabled =
+            FrameBuffer::from_png_file("tests/fixtures/transfer_rss/assist_enabled.png").unwrap();
+        let home_tmpl =
+            FrameBuffer::from_png_file("assets/templates/states/home_screen.png").unwrap();
+        let mut home_frame = worldmap.clone();
+        let hr = home_tmpl.to_rgb_bytes();
+        for y in 0..home_tmpl.height as usize {
+            for x in 0..home_tmpl.width as usize {
+                let s = (y * home_tmpl.width as usize + x) * 3;
+                let d = (y * home_frame.width as usize + x) * 3;
+                home_frame.data[d..d + 3].copy_from_slice(&hr[s..s + 3]);
+            }
+        }
+
+        let frames = vec![
+            worldmap.clone(),        // ensure_world_map
+            worldmap.clone(),        // trip 1 check_and_handle_captcha
+            coord_popup.clone(),     // goto: wait coord_search_btn
+            coord_popup,             // goto: tap search go
+            worldmap.clone(),        // goto: closed
+            city_popup.clone(),      // trip 1: assist_btn
+            assist_disabled.clone(), // trip 1: assist_title
+            assist_enabled.clone(),  // trip 1: drag Food -> 147.200 < 1M -> close dialog
+            worldmap.clone(),        // trip 2: check_and_handle_captcha (trips_sent == 0)
+            city_popup.clone(),      // trip 2: assist_btn
+            assist_disabled.clone(), // trip 2: assist_title
+            assist_enabled,          // trip 2: drag Wood -> 5.000.000 >= 1M -> send
+            worldmap,                // trip 2: after_send (dialog closed)
+            city_popup,              // trip 3: assist_btn
+            assist_disabled.clone(), // trip 3: assist_title
+            assist_disabled,         // trip 3: recheck Wood -> disabled
+            home_frame,              // ensure_home_screen
+        ];
+        let adb = Arc::new(MockAdb::new(frames));
+        let stop = Arc::new(AtomicBool::new(false));
+        let backend = Arc::new(AdbInputBackend::new(adb.clone(), "mock:1"));
+        let input = InputSimulator::new(backend, stop.clone(), true);
+        let sm = Arc::new(GameStateMachine::new(
+            adb.clone(),
+            "mock:1",
+            vision.clone(),
+            ocr.clone(),
+            input.clone(),
+            stop.clone(),
+        ));
+
+        let mut task = TransferRssTask::new(
+            TransferConfig {
+                target: TargetCoords { x: 696, y: 1021 },
+                resources: vec![ResourceType::Food, ResourceType::Wood],
+                recall_armies: false,
+                fast_mode: true,
+                dry_run: false,
+                ..Default::default()
+            },
+            adb.clone(),
+            "mock:1",
+            vision,
+            ocr,
+            input,
+            sm,
+        );
+        let ctx = TaskContext::with_stop(stop);
+        let outcome = task.run(&ctx).unwrap();
+        assert_eq!(outcome, TaskOutcome::Completed);
+        assert_eq!(task.result.stop_reason, "out_of_rss");
+        assert_eq!(task.result.trips_sent, 1);
+        assert_eq!(task.result.total_transferred, 5_000_000);
+        assert_eq!(task.result.resource_trips.get(&ResourceType::Food), None);
+        assert_eq!(task.result.resource_trips.get(&ResourceType::Wood), Some(&1));
+        assert_eq!(
+            task.result.resource_transferred.get(&ResourceType::Wood),
+            Some(&5_000_000)
+        );
+
+        let food_y = transfer_slider_y(ResourceType::Food);
+        let wood_y = transfer_slider_y(ResourceType::Wood);
+        let swipes = adb.swipes.lock().unwrap();
+        let food_swipes = swipes.iter().filter(|s| (s.1 - food_y).abs() <= 2).count();
+        let wood_swipes = swipes.iter().filter(|s| (s.1 - wood_y).abs() <= 2).count();
+        assert_eq!(food_swipes, 1, "Food should only be dragged once before skipping: {swipes:?}");
+        assert_eq!(wood_swipes, 2, "Wood should be dragged for transfer and final recheck: {swipes:?}");
+
+        let taps = adb.taps.lock().unwrap();
+        let transport_taps = taps
+            .iter()
+            .filter(|&&(x, y)| {
+                (x - TRANSFER_TRANSPORT_BTN.x).abs() <= TRANSFER_TRANSPORT_BTN_BOX.0 / 2 + 2
+                    && (y - TRANSFER_TRANSPORT_BTN.y).abs() <= TRANSFER_TRANSPORT_BTN_BOX.1 / 2 + 2
+            })
+            .count();
+        assert_eq!(transport_taps, 1, "Only Wood trip should press Transport: {taps:?}");
+
+        let close_taps = taps
+            .iter()
+            .filter(|&&(x, y)| {
+                (x - TRANSFER_DIALOG_CLOSE.x).abs() <= 20 && (y - TRANSFER_DIALOG_CLOSE.y).abs() <= 20
+            })
+            .count();
+        assert_eq!(close_taps, 2, "Should close dialog after Food < 1M and after final empty check: {taps:?}");
     }
 
     #[test]

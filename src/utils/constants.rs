@@ -43,6 +43,9 @@ pub const DEFAULT_GAME_LOAD_WAIT_SECS: u64 = 60;
 pub const DEFAULT_EMULATOR_BOOT_TIMEOUT_SECS: u64 = 120;
 pub const DEFAULT_EMULATOR_AD_CLEANUP_WAIT_SECS: u64 = 10;
 
+/// Ngưỡng RSS tối thiểu mỗi chuyến (mặc định 1.000.000).
+pub const DEFAULT_MIN_TRANSFER_BATCH: u64 = 1_000_000;
+
 // --- Tọa độ Chuyển Tài Nguyên (Transfer RSS - 1280×720) ---
 pub const COORD_BAR_TAP: Point = Point { x: 365, y: 22 };
 pub const COORD_BAR_BOX: (i32, i32) = (150, 20);
